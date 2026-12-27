@@ -1,0 +1,1 @@
+{"asset_class":"stock","max_weight_per_name":0.02,"slug":"predicted-stocks-week-01","symbols":["SPY","QQQ","IWM","XLV","XLP","XLU","GLD","AAPL","MSFT","JPM"],"target_notional":1200,"time_in_force":"day","tranche_notional":600}
