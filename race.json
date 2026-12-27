@@ -1,1 +1,1 @@
-{"asset_class":"stock","max_weight_per_name":0.02,"slug":"predicted-stocks-week-01","symbols":["SPY","QQQ","IWM","XLV","XLP","XLU","GLD","AAPL","MSFT","JPM"],"target_notional":1200,"time_in_force":"day","tranche_notional":600}
+{"asset_class":"prediction","basket_size":10,"dynamic":"prediction","max_per_event":2,"max_weight_per_name":0.01,"min_end_date":"2027-01-06T00:00:00Z","price_band":[0.05,0.92],"slug":"predicted-predictions-week-01","target_notional":400,"time_in_force":"gtc","tranche_notional":200}

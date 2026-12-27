@@ -77,11 +77,8 @@ async function equity() {
 
 const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
-/** Pick prediction contracts: liquid, middle-priced, distinct events, matched to venue symbols. */
+/** Pick prediction contracts from the venue's own list, priced via Polymarket's public API. */
 async function predictionBasket() {
-  const gamma = 'https://gamma-api.polymarket.com/markets?active=true&closed=false'
-    + '&limit=200&order=volume24hr&ascending=false';
-  const markets = await (await fetch(gamma, { signal: AbortSignal.timeout(30_000) })).json();
   const instruments = [];
   let cursor = '';
   for (let page = 0; page < 20; page++) {
@@ -92,24 +89,44 @@ async function predictionBasket() {
     cursor = doc.next_cursor ?? '';
     if (!cursor || !doc.has_more) break;
   }
-  const byQuestion = new Map();
-  for (const inst of instruments) {
-    if (inst.outcome_side === 'yes' && inst.tradable) byQuestion.set(norm(inst.name), inst.symbol);
+  const yesSide = instruments.filter((i) => i.outcome_side === 'yes' && i.tradable);
+  const priced = [];
+  for (let i = 0; i < yesSide.length; i += 8) {
+    const batch = yesSide.slice(i, i + 8);
+    const results = await Promise.all(batch.map(async (inst) => {
+      const url = 'https://gamma-api.polymarket.com/public-search?limit_per_type=3&q='
+        + encodeURIComponent(inst.name);
+      try {
+        const doc = await (await fetch(url, { signal: AbortSignal.timeout(30_000) })).json();
+        for (const ev of doc.events ?? []) {
+          for (const m of ev.markets ?? []) {
+            if (norm(m.question) === norm(inst.name)) return { inst, market: m };
+          }
+        }
+      } catch { /* unpriced contracts are simply skipped */ }
+      return null;
+    }));
+    priced.push(...results.filter(Boolean));
   }
   const earliestEnd = Date.parse(config.min_end_date);
-  const picked = [];
-  const seenEvents = new Set();
-  for (const m of markets) {
-    if (picked.length >= config.basket_size) break;
-    let prices; try { prices = JSON.parse(m.outcomePrices ?? '[]').map(Number); } catch { continue; }
-    const yes = prices[0];
+  const candidates = [];
+  for (const { inst, market } of priced) {
+    let yes; try { yes = Number(JSON.parse(market.outcomePrices ?? '[]')[0]); } catch { continue; }
     if (!(yes >= config.price_band[0] && yes <= config.price_band[1])) continue;
-    if (Date.parse(m.endDate) < earliestEnd) continue;
-    if (Number(m.liquidity ?? 0) < 20_000) continue;
-    const symbol = byQuestion.get(norm(m.question));
-    if (!symbol || seenEvents.has(m.events?.[0]?.id ?? m.question)) continue;
-    seenEvents.add(m.events?.[0]?.id ?? m.question);
-    picked.push({ symbol, note: `${m.question} (YES ~${yes.toFixed(2)}, ends ${m.endDate.slice(0, 10)})` });
+    if (Date.parse(market.endDate) < earliestEnd) continue;
+    if (Number(market.liquidity ?? 0) < 20_000) continue;
+    candidates.push({
+      symbol: inst.symbol, event: inst.event_id, liquidity: Number(market.liquidity ?? 0),
+      note: `${inst.name} (YES ~${yes.toFixed(2)}, ends ${String(market.endDate).slice(0, 10)})`,
+    });
+  }
+  candidates.sort((a, b) => b.liquidity - a.liquidity);
+  const picked = [], perEvent = new Map();
+  for (const c of candidates) {
+    if (picked.length >= config.basket_size) break;
+    if ((perEvent.get(c.event) ?? 0) >= (config.max_per_event ?? 1)) continue;
+    perEvent.set(c.event, (perEvent.get(c.event) ?? 0) + 1);
+    picked.push(c);
   }
   return picked;
 }
