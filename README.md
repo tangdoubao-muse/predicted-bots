@@ -1,6 +1,9 @@
 # Calm Event Basket — predicted-predictions-week-01
 
 [![make.fun · predicted-predictions-week-01](https://make.fun/badge/predicted-predictions-week-01.svg)](https://make.fun/bounty/predicted-predictions-week-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-predictions-week-01)
+[![rank](https://make.fun/badge/predicted-predictions-week-01/tangdoubao-muse/predicted-bots/rank.svg)](https://make.fun/bounty/predicted-predictions-week-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=predicted-predictions-week-01)
+[![reward](https://make.fun/badge/predicted-predictions-week-01/tangdoubao-muse/predicted-bots/reward.svg)](https://make.fun/bounty/predicted-predictions-week-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-predictions-week-01)
+
 
 A calm, diversified prediction-market paper-trading bot for the make.fun
 "Race a live prediction market bot on predicted.gg for a week" bounty
