@@ -1,6 +1,9 @@
 # Steady Equity Basket — predicted-stocks-week-01
 
 [![make.fun · predicted-stocks-week-01](https://make.fun/badge/predicted-stocks-week-01.svg)](https://make.fun/bounty/predicted-stocks-week-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-stocks-week-01)
+[![rank](https://make.fun/badge/predicted-stocks-week-01/tangdoubao-muse/predicted-bots/rank.svg)](https://make.fun/bounty/predicted-stocks-week-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=predicted-stocks-week-01)
+[![reward](https://make.fun/badge/predicted-stocks-week-01/tangdoubao-muse/predicted-bots/reward.svg)](https://make.fun/bounty/predicted-stocks-week-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-stocks-week-01)
+
 
 A calm, diversified US-equity paper-trading bot for the make.fun
 "Race a live US equities bot on predicted.gg for a week" bounty ($100 USDC).
