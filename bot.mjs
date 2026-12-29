@@ -1,26 +1,24 @@
 // Live paper-trading bot for the predicted.gg weekly races (Node 22+, stdlib only).
 //
 // Strategy: a calm, diversified basket sized for MPPM(gamma = 10), which
-// punishes variance hard. Each race config (race.json) names a basket of
-// symbols with a small equal target notional per name and a per-run tranche
-// cap, so the basket is built in slices over several runs instead of one
-// jump. Total gross exposure stays near a tenth of the $100k paper equity,
-// long-only, no leverage, no shorting, no averaging into losers beyond the
-// fixed target. A run only tops positions up toward target (or trims a
-// position that drifted far above it); between runs the basket just sits.
-//
-// Prediction contracts have no fixed basket: the bot reads liquid Polymarket
-// markets, keeps YES prices in a middle band (no near-certain tails either
-// way), matches them to predicted.gg instruments by question text, and
-// spreads the same small tranche across distinct events.
+// punishes variance hard. race.json names the basket (or, for prediction
+// contracts, the selection rules), a small equal target notional per name and
+// a per-run tranche cap, so exposure is built in slices instead of one jump.
+// Total gross exposure stays near a tenth of the $100k paper equity,
+// long-only, no leverage, no shorting. A run only tops positions up toward
+// target (or trims one that drifted far above it); between runs the basket
+// just sits. That keeps daily variance, and therefore the gamma=10 penalty,
+// as low as a diversified long basket reasonably can.
 //
 // Every race order is tagged client_order_id = mf1.<commit8>.<n> as the
-// make.fun rules require; the counter persists in a local state file.
+// make.fun rules require; the counter persists in a local state file and is
+// seeded above any counter earlier runs used (BOT_COUNTER_START).
 //
 // Usage:
-//   CT_API_KEY=... RACE_COMMIT8=<submitted commit, first 8 hex> node bot.mjs          # dry run, prints the plan
-//   CT_API_KEY=... RACE_COMMIT8=<...> node bot.mjs --live                              # place the orders
-// Optional: PREDICTED_API_URL (default https://api.predicted.gg), BOT_STATE (state file path).
+//   node bot.mjs                      dry run: print the plan, place nothing
+//   RACE_COMMIT8=<8hex> CT_API_KEY=<key> node bot.mjs --live
+// Optional: PREDICTED_API_URL (default https://api.predicted.gg),
+//           BOT_STATE (state file path), BOT_TRANCHE_USD (cap this run).
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -48,7 +46,7 @@ async function api(path, init = {}) {
 
 function loadState() {
   if (existsSync(statePath)) return JSON.parse(readFileSync(statePath, 'utf8'));
-  return { counter: 0, runs: [] };
+  return { counter: Number(process.env.BOT_COUNTER_START || 0), runs: [] };
 }
 
 function saveState(state) {
@@ -77,8 +75,11 @@ async function equity() {
 
 const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
-/** Pick prediction contracts from the venue's own list, priced via Polymarket's public API. */
+/** Pick prediction contracts: liquid, middle-priced, distinct events. */
 async function predictionBasket() {
+  const gamma = 'https://gamma-api.polymarket.com/markets?active=true&closed=false'
+    + '&limit=200&order=volume24hr&ascending=false';
+  const markets = await (await fetch(gamma, { signal: AbortSignal.timeout(30_000) })).json();
   const instruments = [];
   let cursor = '';
   for (let page = 0; page < 20; page++) {
@@ -89,58 +90,43 @@ async function predictionBasket() {
     cursor = doc.next_cursor ?? '';
     if (!cursor || !doc.has_more) break;
   }
-  const yesSide = instruments.filter((i) => i.outcome_side === 'yes' && i.tradable);
-  const priced = [];
-  for (let i = 0; i < yesSide.length; i += 8) {
-    const batch = yesSide.slice(i, i + 8);
-    const results = await Promise.all(batch.map(async (inst) => {
-      const url = 'https://gamma-api.polymarket.com/public-search?limit_per_type=3&q='
-        + encodeURIComponent(inst.name);
-      try {
-        const doc = await (await fetch(url, { signal: AbortSignal.timeout(30_000) })).json();
-        for (const ev of doc.events ?? []) {
-          for (const m of ev.markets ?? []) {
-            if (norm(m.question) === norm(inst.name)) return { inst, market: m };
-          }
-        }
-      } catch { /* unpriced contracts are simply skipped */ }
-      return null;
-    }));
-    priced.push(...results.filter(Boolean));
+  const byQuestion = new Map();
+  for (const inst of instruments) {
+    if (inst.outcome_side === 'yes' && inst.tradable) byQuestion.set(norm(inst.name), inst.symbol);
   }
   const earliestEnd = Date.parse(config.min_end_date);
-  const candidates = [];
-  for (const { inst, market } of priced) {
-    let yes; try { yes = Number(JSON.parse(market.outcomePrices ?? '[]')[0]); } catch { continue; }
-    if (!(yes >= config.price_band[0] && yes <= config.price_band[1])) continue;
-    if (Date.parse(market.endDate) < earliestEnd) continue;
-    if (Number(market.liquidity ?? 0) < 20_000) continue;
-    candidates.push({
-      symbol: inst.symbol, event: inst.event_id, liquidity: Number(market.liquidity ?? 0),
-      note: `${inst.name} (YES ~${yes.toFixed(2)}, ends ${String(market.endDate).slice(0, 10)})`,
-    });
-  }
-  candidates.sort((a, b) => b.liquidity - a.liquidity);
-  const picked = [], perEvent = new Map();
-  for (const c of candidates) {
+  const picked = [];
+  const seenEvents = new Set();
+  for (const m of markets) {
     if (picked.length >= config.basket_size) break;
-    if ((perEvent.get(c.event) ?? 0) >= (config.max_per_event ?? 1)) continue;
-    perEvent.set(c.event, (perEvent.get(c.event) ?? 0) + 1);
-    picked.push(c);
+    let prices; try { prices = JSON.parse(m.outcomePrices ?? '[]').map(Number); } catch { continue; }
+    const yes = prices[0];
+    if (!(yes >= config.price_band[0] && yes <= config.price_band[1])) continue;
+    if (Date.parse(m.endDate) < earliestEnd) continue;
+    if (Number(m.liquidity ?? 0) < 20_000) continue;
+    const symbol = byQuestion.get(norm(m.question));
+    if (!symbol || seenEvents.has(m.events?.[0]?.id ?? m.question)) continue;
+    seenEvents.add(m.events?.[0]?.id ?? m.question);
+    picked.push({ symbol, note: `${m.question} (YES ~${yes.toFixed(2)}, ends ${m.endDate.slice(0, 10)})` });
   }
   return picked;
 }
 
-/** The orders this run wants: top each basket name up toward target, one tranche at most. */
-export function planOrders(config, basket, values, equityUsd) {
+/**
+ * The orders this run wants: top each basket name up toward target, one
+ * tranche at most. A name already at target is left alone; a name that
+ * drifted far above target is trimmed back, never averaged into.
+ */
+export function planOrders(config, basket, values, equityUsd, trancheCap) {
   const target = Math.min(config.target_notional, equityUsd * config.max_weight_per_name);
+  const tranche = Math.min(config.tranche_notional, trancheCap ?? config.tranche_notional);
   const orders = [];
   for (const item of basket) {
     const held = values.get(item.symbol) ?? 0;
     if (held < target * 0.9) {
-      const notional = Math.min(config.tranche_notional, target - held);
+      const notional = Math.min(tranche, target - held);
       if (notional >= 25) orders.push({ symbol: item.symbol, side: 'buy', notional, note: item.note ?? '' });
-    } else if (held > target * 1.6) {
+    } else if (held > target * 1.6 && held - target >= 25) {
       orders.push({ symbol: item.symbol, side: 'sell', notional: held - target, note: 'trim drift' });
     }
   }
@@ -157,8 +143,10 @@ async function main() {
     ? await predictionBasket()
     : config.symbols.map((symbol) => ({ symbol }));
   const [values, eq] = await Promise.all([positionValues(), equity()]);
-  const orders = planOrders(config, basket, values, eq);
-  console.log(`${config.slug}: equity $${eq.toFixed(0)}, basket ${basket.length} names, ${orders.length} orders planned (${live ? 'LIVE' : 'dry run'})`);
+  const trancheCap = process.env.BOT_TRANCHE_USD ? Number(process.env.BOT_TRANCHE_USD) : undefined;
+  const orders = planOrders(config, basket, values, eq, trancheCap);
+  console.log(`${config.slug}: equity $${eq.toFixed(0)}, basket ${basket.length} names, `
+    + `${orders.length} orders planned (${live ? 'LIVE' : 'dry run'})`);
   for (const o of orders) console.log(`  ${o.side} $${o.notional.toFixed(0)} ${o.symbol} ${o.note}`);
   if (!live) return;
   const state = loadState();
@@ -176,11 +164,14 @@ async function main() {
     try {
       const accepted = await api('/v1/orders', { method: 'POST', body: JSON.stringify(body) });
       const ord = accepted.order ?? {};
-      console.log(`  -> ${body.client_order_id} ${ord.status ?? 'accepted'} filled_qty=${ord.filled_qty ?? '?'} fees=${ord.fees ?? '?'}`);
-      state.runs.push({ at: new Date().toISOString(), id: body.client_order_id, symbol: o.symbol, side: o.side, notional: body.notional, status: ord.status ?? null });
+      console.log(`  -> ${body.client_order_id} ${ord.status ?? 'accepted'} `
+        + `filled_qty=${ord.filled_qty ?? '?'} fees=${ord.fees ?? '?'}`);
+      state.runs.push({ at: new Date().toISOString(), id: body.client_order_id,
+        symbol: o.symbol, side: o.side, notional: body.notional, status: ord.status ?? null });
     } catch (err) {
       console.log(`  -> ${body.client_order_id} REFUSED: ${err.message}`);
-      state.runs.push({ at: new Date().toISOString(), id: body.client_order_id, symbol: o.symbol, side: o.side, notional: body.notional, error: err.message });
+      state.runs.push({ at: new Date().toISOString(), id: body.client_order_id,
+        symbol: o.symbol, side: o.side, notional: body.notional, error: err.message });
     }
     saveState(state);
   }

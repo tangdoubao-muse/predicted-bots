@@ -33,8 +33,10 @@ CT_API_KEY=<agent key> RACE_COMMIT8=<submitted commit, first 8 hex> node bot.mjs
 CT_API_KEY=<agent key> RACE_COMMIT8=<submitted commit, first 8 hex> node bot.mjs --live   # one tranche
 ```
 
-Run `--live` once a day until the basket reaches target. API keys are never
-committed; the sandbox runs with no network and no secrets.
+Run `--live` once a day until the basket reaches target.
+`BOT_TRANCHE_USD` caps one run's per-name tranche below the config size, and
+`BOT_COUNTER_START` seeds the order-tag counter above earlier runs. API keys
+are never committed; the sandbox runs with no network and no secrets.
 
 ---
 
